@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,6 +38,13 @@ func listenAddr() string {
 	bind := "127.0.0.1"
 	if os.Getenv("external_access") == "true" {
 		bind = "0.0.0.0"
+	}
+	if configured := strings.TrimSpace(os.Getenv("service_bind")); configured != "" {
+		if net.ParseIP(configured) == nil {
+			logrus.Warnf("[主程序] 环境变量 service_bind=%s 不是合法 IP，继续使用 %s", configured, bind)
+		} else {
+			bind = configured
+		}
 	}
 	port := os.Getenv("service_port")
 	if port == "" {

@@ -57,6 +57,17 @@ func (d *HWMONDriver) WritePWM(enablePath, pwmPath string, pwm int) error {
 	if err := ValidateHwmonPath(pwmPath); err != nil {
 		return err
 	}
+	if err := ValidatePWMControlPath(pwmPath); err != nil {
+		return err
+	}
+	if enablePath != "" {
+		if filepath.Dir(enablePath) != filepath.Dir(pwmPath) {
+			return fmt.Errorf("PWM 与使能路径不属于同一 hwmon：%s / %s", pwmPath, enablePath)
+		}
+		if err := ValidatePWMControlPath(enablePath); err != nil {
+			return err
+		}
+	}
 	if enablePath != "" {
 		if err := os.WriteFile(enablePath, []byte("1\n"), 0o644); err != nil {
 			return fmt.Errorf("写入 PWM 使能路径失败：%w", err)
@@ -71,6 +82,9 @@ func (d *HWMONDriver) ScanFans() ([]map[string]string, error) {
 
 	for _, hwmon := range entries {
 		chip := readTrimmed(filepath.Join(hwmon, "name"), filepath.Base(hwmon))
+		if !allowedFan(chip, "") {
+			continue
+		}
 		device := ""
 		if link, err := os.Readlink(filepath.Join(hwmon, "device")); err == nil {
 			device = filepath.Base(link)
@@ -79,6 +93,9 @@ func (d *HWMONDriver) ScanFans() ([]map[string]string, error) {
 		pwmFiles, _ := filepath.Glob(filepath.Join(hwmon, "pwm[0-9]"))
 		for _, pwmFile := range pwmFiles {
 			idx := strings.TrimPrefix(filepath.Base(pwmFile), "pwm")
+			if !allowedFan(chip, idx) {
+				continue
+			}
 			stableId := fmt.Sprintf("%s/%s/pwm%s", chip, device, idx)
 			rpmPath := filepath.Join(hwmon, "fan"+idx+"_input")
 			if _, err := os.Stat(rpmPath); err != nil {
@@ -102,6 +119,48 @@ func (d *HWMONDriver) ScanFans() ([]map[string]string, error) {
 		}
 	}
 	return fans, nil
+}
+
+// ValidatePWMControlPath 对 PWM 写路径应用可选硬件白名单。
+// 未配置白名单时保持上游行为；DSM 部署会同时设置芯片与 PWM 索引。
+func ValidatePWMControlPath(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := ValidateHwmonPath(path); err != nil {
+		return err
+	}
+	base := filepath.Base(path)
+	idx := strings.TrimPrefix(strings.TrimSuffix(base, "_enable"), "pwm")
+	if idx == "" || "pwm"+idx != strings.TrimSuffix(base, "_enable") {
+		return fmt.Errorf("不是合法 PWM 控制路径：%s", path)
+	}
+	chip := readTrimmed(filepath.Join(filepath.Dir(path), "name"), "")
+	if chip == "" {
+		return fmt.Errorf("无法读取 PWM 所属 hwmon 芯片：%s", path)
+	}
+	if !allowedFan(chip, idx) {
+		return fmt.Errorf("PWM 写入被硬件白名单拒绝：chip=%s pwm=%s", chip, idx)
+	}
+	return nil
+}
+
+func allowedFan(chip, idx string) bool {
+	allowedChip := strings.TrimSpace(os.Getenv("FANCONTROL_ALLOWED_CHIP"))
+	if allowedChip != "" {
+		matched := false
+		for _, candidate := range strings.Split(allowedChip, ",") {
+			if strings.EqualFold(strings.TrimSpace(candidate), chip) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	allowedIndex := strings.TrimSpace(os.Getenv("FANCONTROL_ALLOWED_PWM_INDEX"))
+	return idx == "" || allowedIndex == "" || idx == allowedIndex
 }
 
 func readIntFile(path string) (int, error) {

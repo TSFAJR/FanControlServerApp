@@ -343,6 +343,10 @@ function diskSourceValue(disk: Pick<DiskInfo, "name" | "serial">): string {
     return serial ? `disk:${serial}` : `disk:${disk.name}`;
 }
 
+function diskConfigKey(disk: Pick<DiskInfo, "name" | "serial">): string {
+    return disk.serial?.trim() || disk.name;
+}
+
 function findDiskBySourceKey(key: string): DiskInfo | undefined {
     const k = key.trim();
     if (!k) return undefined;
@@ -473,6 +477,10 @@ function applyTelemetry(t: Telemetry) {
     syncFanCardsFromTelemetryOrRender();
     renderStorageList();
     updateSensorMgrTemps();
+    if (!document.getElementById("disk-exclude-panel")?.classList.contains("hidden")) {
+        readDiskExcludeIntoConfig();
+        renderDiskExcludeTable();
+    }
     refreshHistorySelectorsFromTelemetry();
     scheduleHistoryChartResize();
 }
@@ -485,30 +493,27 @@ function renderStorageList() {
         list.innerHTML = "";
         return;
     }
-    if (list.children.length !== d.length) {
-        list.innerHTML = d
-            .map(disk => `
-      <div class="flex justify-between items-center gap-2 text-xs" data-disk-name="${esc(disk.name)}">
-        <span class="text-slate-400 flex items-center gap-2 min-w-0">${renderDiskNameHtml(disk)}</span>
+    const renderRows = () => d
+        .map(disk => `
+      <div class="flex justify-between items-center gap-2 text-xs ${disk.excluded ? "opacity-60" : ""}"
+           data-disk-name="${esc(disk.name)}" data-disk-excluded="${disk.excluded ? "1" : "0"}">
+        <span class="text-slate-400 flex items-center gap-2 min-w-0">
+          ${renderDiskNameHtml(disk)}
+          ${disk.excluded ? '<span class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">已排除</span>' : ""}
+        </span>
         <span class="disk-temp font-mono">${
-                disk.status === "sleep" ? '<span class="text-slate-500 uppercase">休眠</span>' : `<span class="text-emerald-400">${formatTemp(disk.temp)}<span class="text-slate-500 text-xs">°C</span></span>`
-            }</span>
+            disk.status === "sleep" ? '<span class="text-slate-500 uppercase">休眠</span>' : `<span class="text-emerald-400">${formatTemp(disk.temp)}<span class="text-slate-500 text-xs">°C</span></span>`
+        }</span>
       </div>`)
-            .join("");
+        .join("");
+    if (list.children.length !== d.length) {
+        list.innerHTML = renderRows();
         return;
     }
     d.forEach((disk, idx) => {
         const item = list.children[idx] as HTMLElement;
-        if (item.dataset.diskName !== disk.name) {
-            list.innerHTML = d
-                .map(disk => `
-        <div class="flex justify-between items-center gap-2 text-xs" data-disk-name="${esc(disk.name)}">
-          <span class="text-slate-400 flex items-center gap-2 min-w-0">${renderDiskNameHtml(disk)}</span>
-          <span class="disk-temp font-mono">${
-                    disk.status === "sleep" ? '<span class="text-slate-500 uppercase">休眠</span>' : `<span class="text-emerald-400">${formatTemp(disk.temp)}<span class="text-slate-500 text-xs">°C</span></span>`
-                }</span>
-        </div>`)
-                .join("");
+        if (item.dataset.diskName !== disk.name || item.dataset.diskExcluded !== (disk.excluded ? "1" : "0")) {
+            list.innerHTML = renderRows();
             return;
         }
         const tempSpan = item.querySelector(".disk-temp");
@@ -684,7 +689,9 @@ function resolveSourceTemp(source: string): number | undefined {
     if (source === "disk_avg") return t.disks?.avg_temp;
     if (source === "disk_max") {
         let best: number | undefined;
-        for (const d of t.disks?.details ?? []) if (d.temp != null && (best === undefined || d.temp > best)) best = d.temp;
+        for (const d of t.disks?.details ?? []) {
+            if (!d.excluded && d.status === "active" && d.temp != null && (best === undefined || d.temp > best)) best = d.temp;
+        }
         return best;
     }
     if (source === "max") {
@@ -692,7 +699,9 @@ function resolveSourceTemp(source: string): number | undefined {
         if (t.cpu_temp != null) all.push(t.cpu_temp);
         if (t.gpu_temp != null) all.push(t.gpu_temp);
         if (t.disks?.avg_temp != null) all.push(t.disks.avg_temp);
-        for (const d of t.disks?.details ?? []) if (d.temp != null) all.push(d.temp);
+        for (const d of t.disks?.details ?? []) {
+            if (!d.excluded && d.status === "active" && d.temp != null) all.push(d.temp);
+        }
         for (const s of t.sensors ?? []) if (s.temp != null) all.push(s.temp);
         return all.length ? Math.max(...all) : undefined;
     }
@@ -2092,6 +2101,52 @@ function readSensorMgrIntoConfig() {
     config.global.sensor_hidden = [...hiddenSet];
 }
 
+function renderDiskExcludeTable() {
+    const tbody = document.getElementById("disk-exclude-tbody");
+    if (!tbody) return;
+    const disks = telemetry?.disks?.details ?? [];
+    const excluded = new Set(config.global.disk_excluded ?? []);
+    if (disks.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" class="p-4 text-center text-slate-500">暂无硬盘数据（等待后端推送）</td></tr>`;
+        return;
+    }
+    tbody.innerHTML = disks.map(disk => {
+        const key = diskConfigKey(disk);
+        const checked = excluded.has(key) || !!disk.excluded;
+        const status = disk.status === "sleep"
+            ? '<span class="text-slate-500">休眠</span>'
+            : `<span class="text-emerald-400">${formatTemp(disk.temp)}°C</span>`;
+        return `
+<tr class="border-b border-slate-700/30 ${checked ? "opacity-60" : ""}" data-disk-key="${esc(key)}">
+    <td class="p-2 text-slate-300 font-mono whitespace-nowrap">${esc(disk.name)}</td>
+    <td class="p-2 text-slate-400 font-mono">${disk.serial ? esc(formatDiskSerialDisplay(disk.serial)) : "—"}</td>
+    <td class="p-2 font-mono tabular-nums">${status}</td>
+    <td class="p-2 text-center">
+        <input type="checkbox" data-disk-excluded ${checked ? "checked" : ""}
+               aria-label="排除硬盘 ${esc(disk.name)}"
+               class="accent-amber-500 w-4 h-4 cursor-pointer"/>
+    </td>
+</tr>`;
+    }).join("");
+}
+
+function readDiskExcludeIntoConfig() {
+    const tbody = document.getElementById("disk-exclude-tbody");
+    if (!tbody) return;
+    const rows = tbody.querySelectorAll<HTMLTableRowElement>("tr[data-disk-key]");
+    // 未打开面板或暂时没有磁盘时，保留已保存的排除项。
+    if (rows.length === 0) return;
+    const excluded = new Set(config.global.disk_excluded ?? []);
+    rows.forEach(row => {
+        const key = row.dataset.diskKey?.trim();
+        const checkbox = row.querySelector<HTMLInputElement>("input[data-disk-excluded]");
+        if (!key || !checkbox) return;
+        if (checkbox.checked) excluded.add(key);
+        else excluded.delete(key);
+    });
+    config.global.disk_excluded = [...excluded].sort();
+}
+
 function updateSensorMgrTemps() {
     const panel = document.getElementById("sensor-mgr-panel");
     if (!panel || panel.classList.contains("hidden")) return;
@@ -2764,6 +2819,8 @@ function applyUpdateCheckResult(res: UpdateCheckResult, opts?: { toastOnResult?:
             toast(res.error || "检查更新失败", "error");
         } else if (res.has_update) {
             toast(`发现新版本 v${res.latest || "?"}`, "success");
+        } else if (!res.latest) {
+            toast("仓库暂无可用的正式版本", "info");
         } else {
             toast("当前已是最新版本", "info");
         }
@@ -2857,13 +2914,6 @@ async function main() {
         }
     });
 
-    const donateDialog = $("donate-dialog") as HTMLDialogElement;
-    $("btn-donate").addEventListener("click", () => donateDialog.showModal());
-    $("donate-close").addEventListener("click", () => donateDialog.close());
-    donateDialog.addEventListener("click", e => {
-        if (e.target === donateDialog) donateDialog.close();
-    });
-
     document.getElementById("curve-point-edit-form")?.addEventListener("submit", ev => {
         const submitter = (ev as SubmitEvent).submitter as HTMLButtonElement | null;
         if (submitter?.value === "ok") {
@@ -2916,6 +2966,7 @@ async function main() {
         const originalGlobal = JSON.parse(JSON.stringify(config.global));
 
         readSensorMgrIntoConfig();
+        readDiskExcludeIntoConfig();
         config.global = readGlobalForm();
         syncHistoryPrefsToConfig();
 
@@ -3003,6 +3054,7 @@ async function main() {
     bindFallbackSourceDropdown();
     bindCollapsible("fan-params-toggle", "fan-params-panel", "fan-params-chevron", updateGlobalTuningRowVisibility);
     bindCollapsible("sensor-mgr-toggle", "sensor-mgr-panel", "sensor-mgr-chevron", renderSensorMgrTable);
+    bindCollapsible("disk-exclude-toggle", "disk-exclude-panel", "disk-exclude-chevron", renderDiskExcludeTable);
     bindCollapsible("cpu-gpu-sensor-toggle", "cpu-gpu-sensor-panel", "cpu-gpu-sensor-chevron");
     bindCPUGPUSensorMenus();
     initHistoryChart();

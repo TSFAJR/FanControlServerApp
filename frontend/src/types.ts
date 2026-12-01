@@ -53,6 +53,7 @@ export interface GlobalConfig {
     source_mode?: "simple" | "advanced";
     sensor_aliases?: Record<string, string>;
     sensor_hidden?: string[];
+    disk_excluded?: string[];
     history_range?: HistoryRange;
     history_sensors?: string[] | null;
     history_fans?: string[] | null;
@@ -80,6 +81,7 @@ export interface DiskInfo {
     serial?: string;
     temp?: number;
     status: "active" | "sleep";
+    excluded?: boolean;
 }
 
 export interface FanRuntime {

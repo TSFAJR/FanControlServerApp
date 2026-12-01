@@ -194,7 +194,7 @@ func (c *Controller) collectAndApply(cfg model.Config) model.Telemetry {
 	// 计算系统运行时间（秒）
 	uptime := int64(now.Sub(c.startTime).Seconds())
 
-	disks := c.readDisks()
+	disks := c.readDisks(cfg.Global)
 	c.maybeMigrateDiskSources(disks)
 	cfg = c.store.Get()
 
@@ -320,7 +320,7 @@ func (c *Controller) readGPUTemp(global model.GlobalConfig) *float64 {
 	return temp
 }
 
-func (c *Controller) readDisks() model.DiskPayload {
+func (c *Controller) readDisks(global model.GlobalConfig) model.DiskPayload {
 	names, err := c.smartctl.ScanDisks()
 	if err != nil {
 		logrus.Debugf("[磁盘] 扫描磁盘失败: %v", err)
@@ -331,8 +331,9 @@ func (c *Controller) readDisks() model.DiskPayload {
 	var count int
 	for _, name := range names {
 		info := c.smartctl.ReadDisk(name)
+		info.Excluded = diskIsExcluded(info, global.DiskExcluded)
 		details = append(details, info)
-		if info.Status == model.DiskStatusActive && info.Temp != nil {
+		if !info.Excluded && info.Status == model.DiskStatusActive && info.Temp != nil {
 			sum += *info.Temp
 			count++
 		}
@@ -486,7 +487,7 @@ func (c *Controller) resolveSourceTemp(
 	case source == "disk_max":
 		var best *float64
 		for _, disk := range disks.Details {
-			if disk.Temp != nil && (best == nil || *disk.Temp > *best) {
+			if !disk.Excluded && disk.Status == model.DiskStatusActive && disk.Temp != nil && (best == nil || *disk.Temp > *best) {
 				v := *disk.Temp
 				best = &v
 			}
@@ -504,7 +505,9 @@ func (c *Controller) resolveSourceTemp(
 		consider(gpuTemp)
 		consider(disks.AvgTemp)
 		for _, disk := range disks.Details {
-			consider(disk.Temp)
+			if !disk.Excluded && disk.Status == model.DiskStatusActive {
+				consider(disk.Temp)
+			}
 		}
 		for _, s := range sensors {
 			consider(s.Temp)
@@ -673,7 +676,7 @@ func (c *Controller) RemoveFan(id string) error {
 	}
 	// 恢复自动模式：如果 EnablePath 非空，写入 0 启用硬件自动控制
 	if targetFan.EnablePath != "" {
-		if err := driver.ValidateHwmonPath(targetFan.EnablePath); err != nil {
+		if err := driver.ValidatePWMControlPath(targetFan.EnablePath); err != nil {
 			logrus.Warnf("[控制器] 风扇 %s enable_path 非法，跳过恢复自动控制：%v", targetFan.Name, err)
 		} else if err := os.WriteFile(targetFan.EnablePath, []byte("0\n"), 0644); err != nil {
 			logrus.Warnf("[控制器] 恢复风扇 %s 自动模式失败: %v", targetFan.Name, err)
@@ -821,6 +824,16 @@ func diskMatchesKey(disk model.DiskInfo, key string) bool {
 		return true
 	}
 	return disk.Name == key
+}
+
+// diskIsExcluded 允许配置使用序列号；对没有序列号的设备兼容使用设备名。
+func diskIsExcluded(disk model.DiskInfo, keys []string) bool {
+	for _, key := range keys {
+		if diskMatchesKey(disk, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // remapDiskRefInSource 将 source 中的 disk:设备名 改为 disk:序列号（combo 内子项一并处理）。

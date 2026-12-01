@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	githubLatestURL  = "https://api.github.com/repos/guan-ry/FanControlServerApp/releases/latest"
+	githubLatestURL  = "https://api.github.com/repos/TSFAJR/FanControlServerApp/releases/latest"
 	successCacheTTL  = 6 * time.Hour
 	failureCacheTTL  = 10 * time.Minute
 	forceMinInterval = 30 * time.Second
@@ -161,6 +161,12 @@ func (c *Checker) fetchLatest(current string) Result {
 
 		}
 	}(resp.Body)
+
+	// GitHub 对没有正式 Release 的仓库返回 404。
+	if resp.StatusCode == http.StatusNotFound {
+		base.CheckOK = true
+		return base
+	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxNotesBytes+64*1024))
 	if err != nil {

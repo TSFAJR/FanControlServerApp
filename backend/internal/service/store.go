@@ -297,6 +297,19 @@ func normalizeConfig(cfg *model.Config) {
 	if cfg.Global.SensorHidden == nil {
 		cfg.Global.SensorHidden = []string{}
 	}
+	// 硬盘排除项使用稳定的序列号（旧环境可退回设备名）；清理空值、重复项并稳定排序。
+	excluded := make(map[string]struct{}, len(cfg.Global.DiskExcluded))
+	for _, key := range cfg.Global.DiskExcluded {
+		key = strings.TrimSpace(key)
+		if key != "" {
+			excluded[key] = struct{}{}
+		}
+	}
+	cfg.Global.DiskExcluded = cfg.Global.DiskExcluded[:0]
+	for key := range excluded {
+		cfg.Global.DiskExcluded = append(cfg.Global.DiskExcluded, key)
+	}
+	sort.Strings(cfg.Global.DiskExcluded)
 	// HistorySensors / HistoryFans：nil = 从未配置（前端用默认勾选），[] = 用户显式全不选；勿把 nil 归一成 []
 
 	// 风扇列表排序：按ID稳定排序

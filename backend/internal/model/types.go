@@ -79,6 +79,7 @@ type GlobalConfig struct {
 	SourceMode       string            `json:"source_mode,omitempty"`    // 温度源选择模式：simple（小白）/ advanced（极客）
 	SensorAliases    map[string]string `json:"sensor_aliases,omitempty"` // 传感器ID → 用户别名
 	SensorHidden     []string          `json:"sensor_hidden,omitempty"`  // 隐藏的传感器ID列表
+	DiskExcluded     []string          `json:"disk_excluded,omitempty"`  // 不参与硬盘聚合温度的序列号（无序列号时为设备名）
 	CPUSensor        string            `json:"cpu_sensor,omitempty"`     // 自定义 CPU 温度传感器 ID
 	GPUSensor        string            `json:"gpu_sensor,omitempty"`     // 自定义 GPU 温度传感器 ID
 	HistoryRange     string            `json:"history_range,omitempty"`  // 温度历史图时间范围：1h/6h/24h/7d/custom
@@ -97,10 +98,11 @@ type Config struct {
 }
 
 type DiskInfo struct {
-	Name   string     `json:"name"`
-	Serial string     `json:"serial,omitempty"`
-	Temp   *float64   `json:"temp,omitempty"`
-	Status DiskStatus `json:"status"`
+	Name     string     `json:"name"`
+	Serial   string     `json:"serial,omitempty"`
+	Temp     *float64   `json:"temp,omitempty"`
+	Status   DiskStatus `json:"status"`
+	Excluded bool       `json:"excluded,omitempty"`
 }
 
 type DiskPayload struct {

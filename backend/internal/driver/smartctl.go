@@ -20,6 +20,8 @@ var (
 	reTempEndOfLine = regexp.MustCompile(`([0-9]{1,3})\s*$`)
 	reTempColon     = regexp.MustCompile(`:\s+([0-9]{1,3})`)
 	reSATASerial    = regexp.MustCompile(`(?i)serial number:\s+(\S+)`)
+	reNVMeCLITemp   = regexp.MustCompile(`(?im)^temperature\s*:\s*([0-9]{1,3})\s+C`)
+	reSynodiskTemp  = regexp.MustCompile(`(?i)temp is\s+([0-9]{1,3})`)
 )
 
 type SmartCtlDriver struct {
@@ -73,8 +75,17 @@ func (d *SmartCtlDriver) ReadDisk(name string) model.DiskInfo {
 	var temp *float64
 	if isNVMe {
 		temp = d.readNVMeTemp(device)
+		if temp == nil {
+			temp = d.readSynonvmeTemp(device)
+		}
+		if temp == nil {
+			temp = d.readNVMeCLITemp(device)
+		}
 	} else {
 		temp, serial = d.readSATAInfo(device, serial)
+		if temp == nil {
+			temp = d.readSynodiskTemp(device)
+		}
 		if serial != "" {
 			d.cacheSerial(name, serial)
 		}
@@ -222,7 +233,7 @@ func parseSerialFromDiskID(idName string) string {
 func (d *SmartCtlDriver) checkStandby(dev string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "hdparm", "-C", dev)
+	cmd := exec.CommandContext(ctx, commandPath("HDPARM_PATH", "hdparm"), "-C", dev)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return false
@@ -233,7 +244,7 @@ func (d *SmartCtlDriver) checkStandby(dev string) bool {
 func (d *SmartCtlDriver) readSATAInfo(dev, knownSerial string) (*float64, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "smartctl", "-a", dev)
+	cmd := exec.CommandContext(ctx, commandPath("SMARTCTL_PATH", "smartctl"), "-a", dev)
 	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) == 0 {
 		return nil, knownSerial
@@ -256,12 +267,64 @@ func parseSATASerial(out []byte) string {
 func (d *SmartCtlDriver) readNVMeTemp(dev string) *float64 {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "smartctl", "-a", dev)
+	cmd := exec.CommandContext(ctx, commandPath("SMARTCTL_PATH", "smartctl"), "-a", dev)
 	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) == 0 {
 		return nil
 	}
 	return parseNVMeTemperature(out)
+}
+
+func (d *SmartCtlDriver) readNVMeCLITemp(dev string) *float64 {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, commandPath("NVME_PATH", "nvme"), "smart-log", dev)
+	out, err := cmd.CombinedOutput()
+	if err != nil && len(out) == 0 {
+		return nil
+	}
+	return parseSingleTemperature(reNVMeCLITemp, out)
+}
+
+func (d *SmartCtlDriver) readSynonvmeTemp(dev string) *float64 {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, commandPath("SYNONVME_PATH", "synonvme"), "--temperature-get", dev)
+	out, err := cmd.CombinedOutput()
+	if err != nil && len(out) == 0 {
+		return nil
+	}
+	return parseNVMeTemperature(out)
+}
+
+func (d *SmartCtlDriver) readSynodiskTemp(dev string) *float64 {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, commandPath("SYNODISK_PATH", "synodisk"), "--read_temp", dev)
+	out, err := cmd.CombinedOutput()
+	if err != nil && len(out) == 0 {
+		return nil
+	}
+	return parseSingleTemperature(reSynodiskTemp, out)
+}
+
+func commandPath(envName, fallback string) string {
+	if configured := strings.TrimSpace(os.Getenv(envName)); configured != "" {
+		return configured
+	}
+	return fallback
+}
+
+func parseSingleTemperature(pattern *regexp.Regexp, out []byte) *float64 {
+	fields := pattern.FindSubmatch(out)
+	if len(fields) != 2 {
+		return nil
+	}
+	value, err := strconv.ParseFloat(string(fields[1]), 64)
+	if err != nil || value <= 0 || value >= 150 {
+		return nil
+	}
+	return &value
 }
 
 // parseSATATemperature 从 smartctl -a 输出中提取 SATA/SAS 磁盘温度。
